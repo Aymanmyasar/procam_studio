@@ -372,7 +372,7 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
       }
 
       FFmpegKitConfig.enableStatisticsCallback((statistics) {
-        final double currentTimeMs = statistics.getTime();
+        final num currentTimeMs = statistics.getTime();
         if (!mounted || !_isProcessing || currentTimeMs <= 0) return;
 
         setState(() {
