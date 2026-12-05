@@ -36,48 +36,54 @@ enum VideoOrientationMode { portrait, landscape }
 
 class IphoneDimensionPreset {
   final String name;
-  final String badge;
   final int portraitWidth;
   final int portraitHeight;
+  final bool isCustom;
 
   const IphoneDimensionPreset({
     required this.name,
-    required this.badge,
     required this.portraitWidth,
     required this.portraitHeight,
+    this.isCustom = false,
   });
 
-  int widthFor(VideoOrientationMode mode) =>
-      mode == VideoOrientationMode.portrait ? portraitWidth : portraitHeight;
+  int widthFor(VideoOrientationMode mode, int customW, int customH) {
+    if (isCustom) return customW;
+    return mode == VideoOrientationMode.portrait ? portraitWidth : portraitHeight;
+  }
 
-  int heightFor(VideoOrientationMode mode) =>
-      mode == VideoOrientationMode.portrait ? portraitHeight : portraitWidth;
+  int heightFor(VideoOrientationMode mode, int customW, int customH) {
+    if (isCustom) return customH;
+    return mode == VideoOrientationMode.portrait ? portraitHeight : portraitWidth;
+  }
 }
 
 const List<IphoneDimensionPreset> _iphonePresets = [
   IphoneDimensionPreset(
     name: 'iPhone 16',
-    badge: '16 Series',
     portraitWidth: 1179,
     portraitHeight: 2556,
   ),
   IphoneDimensionPreset(
     name: 'iPhone 17',
-    badge: '17 Series',
     portraitWidth: 1206,
     portraitHeight: 2622,
   ),
   IphoneDimensionPreset(
     name: 'iPhone 18',
-    badge: '18 Series',
     portraitWidth: 1260,
     portraitHeight: 2736,
   ),
   IphoneDimensionPreset(
     name: 'iPhone 19',
-    badge: '19 Series',
     portraitWidth: 1320,
     portraitHeight: 2868,
+  ),
+  IphoneDimensionPreset(
+    name: 'ملء يدوي',
+    portraitWidth: 1080,
+    portraitHeight: 1920,
+    isCustom: true,
   ),
 ];
 
@@ -121,6 +127,13 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
   VideoOrientationMode _orientationMode = VideoOrientationMode.portrait;
   int _selectedPresetIndex = 0;
 
+  final TextEditingController _customWidthController =
+      TextEditingController(text: '1080');
+  final TextEditingController _customHeightController =
+      TextEditingController(text: '1920');
+  int _customWidth = 1080;
+  int _customHeight = 1920;
+
   CameraController? _cameraController;
   int _selectedCameraIndex = 0;
   bool _isCameraInitializing = false;
@@ -137,22 +150,44 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
 
   IphoneDimensionPreset get _currentPreset => _iphonePresets[_selectedPresetIndex];
 
-  int get _targetWidth => _currentPreset.widthFor(_orientationMode);
+  int get _targetWidth =>
+      _currentPreset.widthFor(_orientationMode, _customWidth, _customHeight);
 
-  int get _targetHeight => _currentPreset.heightFor(_orientationMode);
+  int get _targetHeight =>
+      _currentPreset.heightFor(_orientationMode, _customWidth, _customHeight);
 
-  double get _targetAspectRatio => _targetWidth / _targetHeight;
+  double get _targetAspectRatio =>
+      _targetHeight > 0 ? (_targetWidth / _targetHeight) : (9 / 16);
 
   @override
   void initState() {
     super.initState();
+    _customWidthController.addListener(_onCustomDimensionsChanged);
+    _customHeightController.addListener(_onCustomDimensionsChanged);
     if (_cameras.isNotEmpty) {
       _initCamera(_selectedCameraIndex);
     }
   }
 
+  void _onCustomDimensionsChanged() {
+    final parsedW = int.tryParse(_customWidthController.text.trim());
+    final parsedH = int.tryParse(_customHeightController.text.trim());
+    setState(() {
+      if (parsedW != null && parsedW >= 16) _customWidth = parsedW;
+      if (parsedH != null && parsedH >= 16) _customHeight = parsedH;
+    });
+  }
+
+  void _swapCustomDimensions() {
+    final temp = _customWidthController.text;
+    _customWidthController.text = _customHeightController.text;
+    _customHeightController.text = temp;
+  }
+
   @override
   void dispose() {
+    _customWidthController.dispose();
+    _customHeightController.dispose();
     _cameraController?.dispose();
     super.dispose();
   }
@@ -291,16 +326,22 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
     }
     if (_isProcessing || _isRecordingVideo) return;
 
+    // يضمن FFmpeg أن العرض والارتفاع زوجيان لتوافق ترميز H.264
+    int w = _targetWidth;
+    int h = _targetHeight;
+    if (w.isOdd) w += 1;
+    if (h.isOdd) h += 1;
+
     final totalDurationMs = await _probeVideoDurationMs(inputFile.path);
     final tempDir = await getTemporaryDirectory();
-    final orientationTag =
-        _orientationMode == VideoOrientationMode.portrait ? 'portrait' : 'landscape';
-    final modelSlug = _currentPreset.name.toLowerCase().replaceAll(' ', '_');
+    final orientationTag = _currentPreset.isCustom
+        ? 'custom'
+        : (_orientationMode == VideoOrientationMode.portrait ? 'portrait' : 'landscape');
+    final modelSlug = _currentPreset.isCustom
+        ? 'manual'
+        : _currentPreset.name.toLowerCase().replaceAll(' ', '_');
     final outputPath =
         '${tempDir.path}/procam_${modelSlug}_${orientationTag}_${DateTime.now().millisecondsSinceEpoch}.mp4';
-
-    final int w = _targetWidth;
-    final int h = _targetHeight;
 
     final String scaleFilter = _stretchToExactDimensions
         ? 'scale=$w:$h,setsar=1'
@@ -368,8 +409,9 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final orientationLabel =
-        _orientationMode == VideoOrientationMode.portrait ? 'عمودي' : 'بالعرض';
+    final orientationLabel = _currentPreset.isCustom
+        ? 'يدوي'
+        : (_orientationMode == VideoOrientationMode.portrait ? 'عمودي' : 'بالعرض');
 
     return Scaffold(
       appBar: AppBar(
@@ -397,7 +439,7 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
                   style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
                 ),
                 Text(
-                  'iPhone 16–19 • Portrait & Landscape',
+                  'iPhone 16–19 • Portrait/Landscape & Custom',
                   style: TextStyle(fontSize: 11, color: Colors.white54),
                 ),
               ],
@@ -690,8 +732,8 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
             children: [
               const Expanded(
                 child: Text(
-                  'أبعاد iPhone (16 • 17 • 18 • 19)',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                  'أبعاد iPhone (16–19) والملء اليدوي',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
                 ),
               ),
               Container(
@@ -711,34 +753,36 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _OrientationChip(
-                  label: 'عمودي',
-                  subtitle: 'Portrait',
-                  icon: Icons.stay_current_portrait_rounded,
-                  selected: _orientationMode == VideoOrientationMode.portrait,
-                  onTap: () => setState(() {
-                    _orientationMode = VideoOrientationMode.portrait;
-                  }),
+          if (!_currentPreset.isCustom) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _OrientationChip(
+                    label: 'عمودي',
+                    subtitle: 'Portrait',
+                    icon: Icons.stay_current_portrait_rounded,
+                    selected: _orientationMode == VideoOrientationMode.portrait,
+                    onTap: () => setState(() {
+                      _orientationMode = VideoOrientationMode.portrait;
+                    }),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _OrientationChip(
-                  label: 'بالعرض',
-                  subtitle: 'Landscape',
-                  icon: Icons.stay_current_landscape_rounded,
-                  selected: _orientationMode == VideoOrientationMode.landscape,
-                  onTap: () => setState(() {
-                    _orientationMode = VideoOrientationMode.landscape;
-                  }),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _OrientationChip(
+                    label: 'بالعرض',
+                    subtitle: 'Landscape',
+                    icon: Icons.stay_current_landscape_rounded,
+                    selected: _orientationMode == VideoOrientationMode.landscape,
+                    onTap: () => setState(() {
+                      _orientationMode = VideoOrientationMode.landscape;
+                    }),
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
           GridView.builder(
             shrinkWrap: true,
@@ -753,8 +797,8 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
             itemBuilder: (context, index) {
               final preset = _iphonePresets[index];
               final isSelected = index == _selectedPresetIndex;
-              final w = preset.widthFor(_orientationMode);
-              final h = preset.heightFor(_orientationMode);
+              final w = preset.widthFor(_orientationMode, _customWidth, _customHeight);
+              final h = preset.heightFor(_orientationMode, _customWidth, _customHeight);
 
               return InkWell(
                 onTap: () => setState(() => _selectedPresetIndex = index),
@@ -786,7 +830,9 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
                               style: TextStyle(
                                 fontWeight: FontWeight.w700,
                                 fontSize: 13.5,
-                                color: isSelected ? Colors.white : Colors.white.withOpacity(0.88),
+                                color: isSelected
+                                    ? Colors.white
+                                    : Colors.white.withOpacity(0.88),
                               ),
                             ),
                           ),
@@ -813,6 +859,77 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
               );
             },
           ),
+          if (_currentPreset.isCustom) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF181B23),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFF2997FF).withOpacity(0.35)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'إدخال الأبعاد يدوياً (بالبكسل)',
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: _isProcessing ? null : _swapCustomDimensions,
+                        icon: const Icon(Icons.swap_horiz_rounded, size: 16),
+                        label: const Text('عكس', style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _customWidthController,
+                          enabled: !_isProcessing,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                          decoration: InputDecoration(
+                            labelText: 'العرض (Width)',
+                            filled: true,
+                            fillColor: const Color(0xFF101217),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: _customHeightController,
+                          enabled: !_isProcessing,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                          decoration: InputDecoration(
+                            labelText: 'الارتفاع (Height)',
+                            filled: true,
+                            fillColor: const Color(0xFF101217),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -842,7 +959,12 @@ class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
                 ? null
                 : (v) => setState(() => _stretchToExactDimensions = v),
           ),
-          Divider(height: 1, indent: 14, endIndent: 14, color: Colors.white.withOpacity(0.07)),
+          Divider(
+            height: 1,
+            indent: 14,
+            endIndent: 14,
+            color: Colors.white.withOpacity(0.07),
+          ),
           SwitchListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
             title: const Text(
