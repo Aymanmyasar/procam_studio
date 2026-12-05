@@ -1,31 +1,85 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+
 import 'package:camera/camera.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit_config.dart';
 import 'package:ffmpeg_kit_flutter_new/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 
 List<CameraDescription> _cameras = [];
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.light,
-  ));
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+    ),
+  );
   try {
     _cameras = await availableCameras();
   } catch (e) {
-    debugPrint("خطأ في تهيئة الكاميرا: $e");
+    debugPrint('خطأ في تهيئة الكاميرا: $e');
   }
   runApp(const ProVideoStudioApp());
 }
+
+enum CaptureSourceMode { gallery, camera }
+
+enum VideoOrientationMode { portrait, landscape }
+
+class IphoneDimensionPreset {
+  final String name;
+  final String badge;
+  final int portraitWidth;
+  final int portraitHeight;
+
+  const IphoneDimensionPreset({
+    required this.name,
+    required this.badge,
+    required this.portraitWidth,
+    required this.portraitHeight,
+  });
+
+  int widthFor(VideoOrientationMode mode) =>
+      mode == VideoOrientationMode.portrait ? portraitWidth : portraitHeight;
+
+  int heightFor(VideoOrientationMode mode) =>
+      mode == VideoOrientationMode.portrait ? portraitHeight : portraitWidth;
+}
+
+const List<IphoneDimensionPreset> _iphonePresets = [
+  IphoneDimensionPreset(
+    name: 'iPhone 16',
+    badge: '16 Series',
+    portraitWidth: 1179,
+    portraitHeight: 2556,
+  ),
+  IphoneDimensionPreset(
+    name: 'iPhone 17',
+    badge: '17 Series',
+    portraitWidth: 1206,
+    portraitHeight: 2622,
+  ),
+  IphoneDimensionPreset(
+    name: 'iPhone 18',
+    badge: '18 Series',
+    portraitWidth: 1260,
+    portraitHeight: 2736,
+  ),
+  IphoneDimensionPreset(
+    name: 'iPhone 19',
+    badge: '19 Series',
+    portraitWidth: 1320,
+    portraitHeight: 2868,
+  ),
+];
 
 class ProVideoStudioApp extends StatelessWidget {
   const ProVideoStudioApp({super.key});
@@ -33,15 +87,17 @@ class ProVideoStudioApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      title: 'ProCam Studio',
       debugShowCheckedModeBanner: false,
-      title: 'ProCam Resizer Studio',
-      theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: const Color(0xFF09090B),
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xFF07080B),
         colorScheme: const ColorScheme.dark(
-          primary: Color(0xFF3B82F6),
-          secondary: Color(0xFF10B981),
-          surface: Color(0xFF141418),
+          primary: Color(0xFF2997FF),
+          secondary: Color(0xFF32D74B),
+          surface: Color(0xFF12141A),
         ),
+        useMaterial3: true,
       ),
       home: const Directionality(
         textDirection: TextDirection.rtl,
@@ -49,20 +105,6 @@ class ProVideoStudioApp extends StatelessWidget {
       ),
     );
   }
-}
-
-class DeviceDimension {
-  final String name;
-  final String tag;
-  final int width;
-  final int height;
-
-  DeviceDimension({
-    required this.name,
-    required this.tag,
-    required this.width,
-    required this.height,
-  });
 }
 
 class ProVideoStudioScreen extends StatefulWidget {
@@ -73,1003 +115,1017 @@ class ProVideoStudioScreen extends StatefulWidget {
 }
 
 class _ProVideoStudioScreenState extends State<ProVideoStudioScreen> {
+  final ImagePicker _picker = ImagePicker();
+
+  CaptureSourceMode _sourceMode = CaptureSourceMode.gallery;
+  VideoOrientationMode _orientationMode = VideoOrientationMode.portrait;
+  int _selectedPresetIndex = 0;
+
   CameraController? _cameraController;
   int _selectedCameraIndex = 0;
-  bool _isRecording = false;
-  bool _showGrid = true;
-  bool _flashOn = false;
+  bool _isCameraInitializing = false;
+  bool _isRecordingVideo = false;
 
-  Timer? _recordTimer;
-  int _recordSeconds = 0;
-
-  File? _selectedVideo;
-  String _videoSourceLabel = "لم يتم تحديد فيديو بعد";
+  File? _selectedVideoFile;
   bool _isProcessing = false;
-  bool _enableIphoneLook = true;
-
   double? _progressValue;
   int _progressPercent = 0;
+  String _statusText = 'اختر مقطعاً من الاستوديو أو فعّل التصوير المباشر للبدء';
 
-  String? _statusBannerText;
-  bool _isSuccessStatus = true;
+  bool _enableIphoneLook = true;
+  bool _stretchToExactDimensions = true;
 
-  final List<DeviceDimension> _presets = [
-    DeviceDimension(name: "iPhone 17 Pro Max", tag: "ProMotion", width: 1320, height: 2868),
-    DeviceDimension(name: "iPhone 18 Pro Max", tag: "مقترح", width: 1340, height: 2900),
-    DeviceDimension(name: "iPhone 19 Ultra", tag: "مقترح", width: 1400, height: 3040),
-    DeviceDimension(name: "iPhone 17 / 18", tag: "قياسي", width: 1206, height: 2622),
-    DeviceDimension(name: "Reels / TikTok", tag: "9:16", width: 1080, height: 1920),
-    DeviceDimension(name: "YouTube 4K", tag: "16:9", width: 3840, height: 2160),
-  ];
+  IphoneDimensionPreset get _currentPreset => _iphonePresets[_selectedPresetIndex];
 
-  int _selectedPresetIndex = 0;
-  final TextEditingController _widthController = TextEditingController();
-  final TextEditingController _heightController = TextEditingController();
+  int get _targetWidth => _currentPreset.widthFor(_orientationMode);
+
+  int get _targetHeight => _currentPreset.heightFor(_orientationMode);
+
+  double get _targetAspectRatio => _targetWidth / _targetHeight;
 
   @override
   void initState() {
     super.initState();
-    _applyPreset(0);
     if (_cameras.isNotEmpty) {
       _initCamera(_selectedCameraIndex);
     }
   }
 
-  Future<void> _initCamera(int index) async {
+  @override
+  void dispose() {
+    _cameraController?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initCamera(int cameraIndex) async {
     if (_cameras.isEmpty) return;
-    await _cameraController?.dispose();
+    setState(() {
+      _isCameraInitializing = true;
+    });
+
+    final previousController = _cameraController;
+    _cameraController = null;
+    await previousController?.dispose();
 
     final controller = CameraController(
-      _cameras[index],
+      _cameras[cameraIndex],
       ResolutionPreset.high,
       enableAudio: true,
     );
 
     try {
       await controller.initialize();
-      if (mounted) {
+      await controller.prepareForVideoRecording();
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      setState(() {
+        _cameraController = controller;
+        _selectedCameraIndex = cameraIndex;
+        _isCameraInitializing = false;
+      });
+    } catch (e) {
+      await controller.dispose();
+      if (!mounted) return;
+      setState(() {
+        _isCameraInitializing = false;
+        _statusText = 'تعذر تشغيل الكاميرا: $e';
+      });
+    }
+  }
+
+  Future<void> _switchCameraLens() async {
+    if (_cameras.length < 2 || _isRecordingVideo) return;
+    final nextIndex = (_selectedCameraIndex + 1) % _cameras.length;
+    await _initCamera(nextIndex);
+  }
+
+  Future<void> _onSourceModeChanged(CaptureSourceMode mode) async {
+    if (_isProcessing || _isRecordingVideo || _sourceMode == mode) return;
+    setState(() {
+      _sourceMode = mode;
+      _statusText = mode == CaptureSourceMode.camera
+          ? 'وضع التصوير المباشر جاهز'
+          : 'وضع سحب الفيديو من الاستوديو جاهز';
+    });
+
+    if (mode == CaptureSourceMode.camera && _cameraController == null) {
+      await _initCamera(_selectedCameraIndex);
+    }
+  }
+
+  Future<void> _pickVideoFromGallery() async {
+    if (_isProcessing || _isRecordingVideo) return;
+    try {
+      final XFile? picked = await _picker.pickVideo(source: ImageSource.gallery);
+      if (picked == null) return;
+      setState(() {
+        _sourceMode = CaptureSourceMode.gallery;
+        _selectedVideoFile = File(picked.path);
+        _progressValue = null;
+        _progressPercent = 0;
+        _statusText = 'تم تحديد الفيديو: ${picked.name}';
+      });
+    } catch (e) {
+      setState(() {
+        _statusText = 'خطأ أثناء فتح الاستوديو: $e';
+      });
+    }
+  }
+
+  Future<void> _toggleLiveVideoRecording() async {
+    if (_isProcessing) return;
+    final controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized) {
+      await _initCamera(_selectedCameraIndex);
+      return;
+    }
+
+    try {
+      if (!_isRecordingVideo) {
+        await controller.startVideoRecording();
         setState(() {
-          _cameraController = controller;
-          _selectedCameraIndex = index;
-          _flashOn = false;
+          _isRecordingVideo = true;
+          _progressValue = null;
+          _progressPercent = 0;
+          _statusText = 'جارٍ التسجيل المباشر... اضغط للإيقاف';
+        });
+      } else {
+        final XFile recorded = await controller.stopVideoRecording();
+        setState(() {
+          _isRecordingVideo = false;
+          _selectedVideoFile = File(recorded.path);
+          _statusText = 'تم تسجيل المقطع المباشر وهو جاهز للمعالجة';
         });
       }
     } catch (e) {
-      debugPrint("تعذر تشغيل الكاميرا: $e");
+      setState(() {
+        _isRecordingVideo = false;
+        _statusText = 'خطأ أثناء التسجيل المباشر: $e';
+      });
     }
   }
 
-  void _switchCamera() {
-    if (_cameras.length < 2 || _isRecording) return;
-    HapticFeedback.lightImpact();
-    final nextIndex = (_selectedCameraIndex + 1) % _cameras.length;
-    _initCamera(nextIndex);
-  }
-
-  Future<void> _toggleFlash() async {
-    if (_cameraController == null || !_cameraController!.value.isInitialized) return;
+  Future<double?> _probeVideoDurationMs(String path) async {
     try {
-      final newMode = _flashOn ? FlashMode.off : FlashMode.torch;
-      await _cameraController!.setFlashMode(newMode);
-      setState(() => _flashOn = !_flashOn);
-    } catch (_) {}
-  }
-
-  void _startTimer() {
-    _recordSeconds = 0;
-    _recordTimer?.cancel();
-    _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _recordSeconds++);
-    });
-  }
-
-  String _formatDuration(int totalSeconds) {
-    final mins = (totalSeconds ~/ 60).toString().padLeft(2, '0');
-    final secs = (totalSeconds % 60).toString().padLeft(2, '0');
-    return "$mins:$secs";
-  }
-
-  Future<void> _toggleRecordVideo() async {
-    if (_cameraController == null || !_cameraController!.value.isInitialized) {
-      _showStatus("الكاميرا غير متاحة على هذا الجهاز", isSuccess: false);
-      return;
+      final info = await FFprobeKit.getMediaInformation(path);
+      final mediaInfo = info.getMediaInformation();
+      final durationStr = mediaInfo?.getDuration();
+      if (durationStr == null) return null;
+      final seconds = double.tryParse(durationStr);
+      if (seconds == null || seconds <= 0) return null;
+      return seconds * 1000.0;
+    } catch (_) {
+      return null;
     }
+  }
 
-    HapticFeedback.mediumImpact();
-
-    if (_isRecording) {
-      _recordTimer?.cancel();
-      final XFile file = await _cameraController!.stopVideoRecording();
+  Future<void> _processAndSaveVideo() async {
+    final inputFile = _selectedVideoFile;
+    if (inputFile == null) {
       setState(() {
-        _isRecording = false;
-        _selectedVideo = File(file.path);
-        _videoSourceLabel = "مقطع مصوّر بالكاميرا (${_formatDuration(_recordSeconds)})";
+        _statusText = 'اختر فيديو من الاستوديو أو صوّر مقطعاً مباشراً أولاً';
       });
-      _showStatus("تم التقاط الفيديو بنجاح وجاهز للمعالجة", isSuccess: true);
-    } else {
-      await _cameraController!.startVideoRecording();
-      _startTimer();
-      setState(() {
-        _isRecording = true;
-        _statusBannerText = null;
-      });
-    }
-  }
-
-  Future<void> _pickVideo() async {
-    final picker = ImagePicker();
-    final XFile? video = await picker.pickVideo(source: ImageSource.gallery);
-    if (video != null) {
-      setState(() {
-        _selectedVideo = File(video.path);
-        _videoSourceLabel = "فيديو من الاستوديو: ${video.name}";
-      });
-      _showStatus("تم استيراد الفيديو من الاستوديو", isSuccess: true);
-    }
-  }
-
-  void _applyPreset(int index) {
-    setState(() {
-      _selectedPresetIndex = index;
-      _widthController.text = _presets[index].width.toString();
-      _heightController.text = _presets[index].height.toString();
-    });
-  }
-
-  void _swapDimensions() {
-    HapticFeedback.selectionClick();
-    final temp = _widthController.text;
-    setState(() {
-      _widthController.text = _heightController.text;
-      _heightController.text = temp;
-      _selectedPresetIndex = -1;
-    });
-  }
-
-  void _showStatus(String msg, {required bool isSuccess}) {
-    setState(() {
-      _statusBannerText = msg;
-      _isSuccessStatus = isSuccess;
-    });
-  }
-
-  void _showAddPresetDialog() {
-    final nameCtrl = TextEditingController();
-    final wCtrl = TextEditingController();
-    final hCtrl = TextEditingController();
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF141418),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
-          left: 20,
-          right: 20,
-          top: 20,
-        ),
-        child: Directionality(
-          textDirection: TextDirection.rtl,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: Colors.white24,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              const Text(
-                "إضافة أبعاد جهاز مخصصة",
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 16),
-              _buildProTextField(
-                controller: nameCtrl,
-                label: "اسم الجهاز (مثلاً: iPhone 19 Pro)",
-                icon: Icons.phone_iphone,
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: _buildProTextField(
-                      controller: wCtrl,
-                      label: "العرض (Width)",
-                      icon: Icons.swap_horiz,
-                      isNumber: true,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: _buildProTextField(
-                      controller: hCtrl,
-                      label: "الارتفاع (Height)",
-                      icon: Icons.swap_vert,
-                      isNumber: true,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              ElevatedButton(
-                onPressed: () {
-                  final w = int.tryParse(wCtrl.text);
-                  final h = int.tryParse(hCtrl.text);
-                  if (nameCtrl.text.isNotEmpty && w != null && h != null && w > 0 && h > 0) {
-                    setState(() {
-                      _presets.insert(
-                        0,
-                        DeviceDimension(name: nameCtrl.text, tag: "مخصص", width: w, height: h),
-                      );
-                      _applyPreset(0);
-                    });
-                    Navigator.pop(ctx);
-                  }
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF3B82F6),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                ),
-                child: const Text("حفظ وإضافة للقائمة", style: TextStyle(fontWeight: FontWeight.bold)),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _processVideo() async {
-    if (_isRecording) {
-      _showStatus("يرجى إيقاف التصوير أولاً", isSuccess: false);
       return;
     }
-    if (_selectedVideo == null) {
-      _showStatus("يرجى تصوير فيديو أو اختياره من الاستوديو أولاً", isSuccess: false);
-      return;
-    }
+    if (_isProcessing || _isRecordingVideo) return;
 
-    int? targetWidth = int.tryParse(_widthController.text);
-    int? targetHeight = int.tryParse(_heightController.text);
+    final totalDurationMs = await _probeVideoDurationMs(inputFile.path);
+    final tempDir = await getTemporaryDirectory();
+    final orientationTag =
+        _orientationMode == VideoOrientationMode.portrait ? 'portrait' : 'landscape';
+    final modelSlug = _currentPreset.name.toLowerCase().replaceAll(' ', '_');
+    final outputPath =
+        '${tempDir.path}/procam_${modelSlug}_${orientationTag}_${DateTime.now().millisecondsSinceEpoch}.mp4';
 
-    if (targetWidth == null || targetHeight == null || targetWidth <= 0 || targetHeight <= 0) {
-      _showStatus("يرجى إدخال قيم صحيحة للعرض والارتفاع", isSuccess: false);
-      return;
-    }
+    final int w = _targetWidth;
+    final int h = _targetHeight;
 
-    if (targetWidth % 2 != 0) targetWidth += 1;
-    if (targetHeight % 2 != 0) targetHeight += 1;
+    final String scaleFilter = _stretchToExactDimensions
+        ? 'scale=$w:$h,setsar=1'
+        : 'scale=$w:$h:force_original_aspect_ratio=decrease,pad=$w:$h:(ow-iw)/2:(oh-ih)/2:black,setsar=1';
+
+    final String colorFilter = _enableIphoneLook
+        ? ',eq=contrast=1.08:brightness=0.02:saturation=1.12'
+        : '';
+
+    final String vfChain = '$scaleFilter$colorFilter';
 
     setState(() {
       _isProcessing = true;
-      _progressValue = 0.0;
+      _progressValue = totalDurationMs != null ? 0.0 : null;
       _progressPercent = 0;
-      _statusBannerText = null;
+      _statusText = 'جارٍ معالجة ${_currentPreset.name} ($w × $h)...';
     });
 
-    try {
-      double? totalDurationMs;
-      final mediaInfoSession = await FFprobeKit.getMediaInformation(_selectedVideo!.path);
-      final durationStr = mediaInfoSession.getMediaInformation()?.getDuration();
-      if (durationStr != null) {
-        final durationSec = double.tryParse(durationStr);
-        if (durationSec != null && durationSec > 0) {
-          totalDurationMs = durationSec * 1000.0;
-        }
-      }
+    FFmpegKitConfig.enableStatisticsCallback((statistics) {
+      final num currentTimeMs = statistics.getTime();
+      if (!mounted || !_isProcessing || currentTimeMs < 0) return;
 
-      FFmpegKitConfig.enableStatisticsCallback((statistics) {
-        final num currentTimeMs = statistics.getTime();
-        if (!mounted || !_isProcessing || currentTimeMs <= 0) return;
-
-        setState(() {
-          if (totalDurationMs != null && totalDurationMs > 0) {
-            final double ratio = (currentTimeMs / totalDurationMs).clamp(0.0, 1.0);
-            _progressValue = ratio;
-            _progressPercent = (ratio * 100).round();
-          } else {
-            _progressValue = null;
-          }
-        });
-      });
-
-      final dir = await getTemporaryDirectory();
-      final outputPath = "${dir.path}/pro_studio_${DateTime.now().millisecondsSinceEpoch}.mp4";
-
-      final String iphoneFilter = _enableIphoneLook
-          ? ",eq=contrast=1.08:brightness=0.02:saturation=1.18:gamma=1.02,unsharp=5:5:0.4:5:5:0.0"
-          : "";
-
-      final String command =
-          '-y -i "${_selectedVideo!.path}" -vf "scale=$targetWidth:$targetHeight,setsar=1:1$iphoneFilter" -c:v libx264 -preset fast -crf 20 -c:a copy "$outputPath"';
-
-      await FFmpegKit.execute(command).then((session) async {
-        final returnCode = await session.getReturnCode();
-        if (ReturnCode.isSuccess(returnCode)) {
-          if (mounted) {
-            setState(() {
-              _progressValue = 1.0;
-              _progressPercent = 100;
-            });
-          }
-          await Gal.putVideo(outputPath);
-          _showStatus("تم التصدير والحفظ في الاستوديو (${targetWidth}×$targetHeight)", isSuccess: true);
-        } else if (ReturnCode.isCancel(returnCode)) {
-          _showStatus("تم إلغاء عملية المعالجة", isSuccess: false);
+      setState(() {
+        if (totalDurationMs != null && totalDurationMs > 0) {
+          final double ratio = (currentTimeMs / totalDurationMs).clamp(0.0, 1.0);
+          _progressValue = ratio;
+          _progressPercent = (ratio * 100).round();
         } else {
-          _showStatus("فشلت عملية المعالجة، تأكد من صيغة الفيديو", isSuccess: false);
+          _progressValue = null;
         }
       });
-    } catch (e) {
-      _showStatus("حدث خطأ غير متوقع: $e", isSuccess: false);
-    } finally {
-      FFmpegKitConfig.enableStatisticsCallback(null);
-      if (mounted) {
+    });
+
+    final String command =
+        '-y -i "${inputFile.path}" -vf "$vfChain" -c:v libx264 -preset fast -crf 20 -c:a aac -b:a 192k "$outputPath"';
+
+    await FFmpegKit.executeAsync(command, (session) async {
+      final returnCode = await session.getReturnCode();
+      if (!mounted) return;
+
+      if (ReturnCode.isSuccess(returnCode)) {
+        try {
+          await Gal.putVideo(outputPath, album: 'ProCam Studio');
+          setState(() {
+            _isProcessing = false;
+            _progressValue = 1.0;
+            _progressPercent = 100;
+            _statusText = 'تم حفظ الفيديو (${_currentPreset.name} • $w × $h) في الاستوديو';
+          });
+        } catch (e) {
+          setState(() {
+            _isProcessing = false;
+            _statusText = 'تمت المعالجة ولكن تعذر الحفظ في الاستوديو: $e';
+          });
+        }
+      } else {
         setState(() {
           _isProcessing = false;
+          _progressValue = null;
+          _statusText = 'فشلت معالجة الفيديو عبر FFmpeg';
         });
       }
-    }
-  }
-
-  @override
-  void dispose() {
-    _recordTimer?.cancel();
-    _cameraController?.dispose();
-    _widthController.dispose();
-    _heightController.dispose();
-    super.dispose();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final bool cameraReady = _cameraController != null && _cameraController!.value.isInitialized;
+    final orientationLabel =
+        _orientationMode == VideoOrientationMode.portrait ? 'عمودي' : 'بالعرض';
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colors.transparent,
         elevation: 0,
-        centerTitle: false,
+        scrolledUnderElevation: 0,
+        backgroundColor: const Color(0xFF0B0D12),
         title: Row(
           children: [
             Container(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.all(7),
               decoration: BoxDecoration(
                 gradient: const LinearGradient(
-                  colors: [Color(0xFF3B82F6), Color(0xFF8B5CF6)],
+                  colors: [Color(0xFF2997FF), Color(0xFF0066CC)],
                 ),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: const Icon(Icons.movie_filter_rounded, size: 20, color: Colors.white),
+              child: const Icon(Icons.movie_filter_rounded, size: 18, color: Colors.white),
             ),
             const SizedBox(width: 10),
             const Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text("ProCam Studio", style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-                Text("تحكم حر بالأبعاد وطابع iPhone", style: TextStyle(fontSize: 11, color: Colors.white54)),
+                Text(
+                  'ProCam Studio',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+                ),
+                Text(
+                  'iPhone 16–19 • Portrait & Landscape',
+                  style: TextStyle(fontSize: 11, color: Colors.white54),
+                ),
               ],
             ),
           ],
         ),
         actions: [
-          TextButton.icon(
-            onPressed: _isProcessing || _isRecording ? null : _pickVideo,
-            icon: const Icon(Icons.photo_library_outlined, size: 18, color: Color(0xFF60A5FA)),
-            label: const Text("الاستوديو", style: TextStyle(color: Color(0xFF60A5FA))),
-          ),
-          const SizedBox(width: 8),
+          if (_sourceMode == CaptureSourceMode.camera && _cameras.length > 1)
+            Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: IconButton.filledTonal(
+                onPressed: _switchCameraLens,
+                icon: const Icon(Icons.cameraswitch_rounded, size: 20),
+                tooltip: 'تبديل العدسة',
+              ),
+            ),
         ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 30),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildCameraViewfinder(cameraReady),
-            const SizedBox(height: 14),
-            _buildSelectedVideoCard(),
-            const SizedBox(height: 16),
-            _buildIphoneStyleCard(),
-            const SizedBox(height: 16),
-            _buildDimensionsSection(),
-            const SizedBox(height: 22),
-            if (_isProcessing) ...[
-              _buildProgressCard(),
-              const SizedBox(height: 16),
-            ],
-            if (_statusBannerText != null) ...[
-              _buildStatusBanner(),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildSourceModeSwitcher(),
+              const SizedBox(height: 12),
+              _buildPreviewStage(orientationLabel),
               const SizedBox(height: 14),
+              _buildIphoneDimensionsCard(orientationLabel),
+              const SizedBox(height: 12),
+              _buildOptionsCard(),
+              const SizedBox(height: 12),
+              _buildStatusAndProgressCard(),
+              const SizedBox(height: 16),
+              _buildPrimaryActionButton(orientationLabel),
             ],
-            _buildExportButton(),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildCameraViewfinder(bool cameraReady) {
+  Widget _buildSourceModeSwitcher() {
     return Container(
-      height: 290,
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: const Color(0xFF141418),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(
-          color: _isRecording ? Colors.redAccent : Colors.white12,
-          width: _isRecording ? 2 : 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.5),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
+        color: const Color(0xFF12141A),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withOpacity(0.08)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _ModeTabButton(
+              label: 'من الاستوديو',
+              icon: Icons.photo_library_rounded,
+              selected: _sourceMode == CaptureSourceMode.gallery,
+              onTap: () => _onSourceModeChanged(CaptureSourceMode.gallery),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: _ModeTabButton(
+              label: 'تصوير مباشر',
+              icon: Icons.videocam_rounded,
+              selected: _sourceMode == CaptureSourceMode.camera,
+              onTap: () => _onSourceModeChanged(CaptureSourceMode.camera),
+            ),
           ),
         ],
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
+    );
+  }
+
+  Widget _buildPreviewStage(String orientationLabel) {
+    final clampedRatio = _targetAspectRatio.clamp(0.48, 1.85);
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF151821), Color(0xFF0E1016)],
+        ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withOpacity(0.08)),
+      ),
+      child: Column(
         children: [
-          if (cameraReady)
-            CameraPreview(_cameraController!)
-          else
-            const Center(
-              child: Column(
+          Row(
+            children: [
+              _InfoPill(
+                icon: _sourceMode == CaptureSourceMode.camera
+                    ? Icons.sensors_rounded
+                    : Icons.video_file_rounded,
+                text: _sourceMode == CaptureSourceMode.camera ? 'مباشر' : 'الاستوديو',
+                accent: _isRecordingVideo
+                    ? const Color(0xFFFF453A)
+                    : const Color(0xFF2997FF),
+              ),
+              const Spacer(),
+              _InfoPill(
+                icon: Icons.aspect_ratio_rounded,
+                text: '$orientationLabel • $_targetWidth×$_targetHeight',
+                accent: const Color(0xFF32D74B),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 240, maxWidth: 340),
+              child: AspectRatio(
+                aspectRatio: clampedRatio,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF08090C),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: _isRecordingVideo
+                          ? const Color(0xFFFF453A)
+                          : Colors.white.withOpacity(0.14),
+                      width: _isRecordingVideo ? 1.8 : 1,
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: _sourceMode == CaptureSourceMode.camera
+                      ? _buildLiveCameraBox()
+                      : _buildGalleryPickerBox(),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLiveCameraBox() {
+    if (_cameras.isEmpty) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(12),
+          child: Text(
+            'لا توجد كاميرا متاحة على هذا الجهاز',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white70),
+          ),
+        ),
+      );
+    }
+    if (_isCameraInitializing ||
+        _cameraController == null ||
+        !_cameraController!.value.isInitialized) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2.5));
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        FittedBox(
+          fit: BoxFit.cover,
+          child: SizedBox(
+            width: _cameraController!.value.previewSize?.height ?? 1080,
+            height: _cameraController!.value.previewSize?.width ?? 1920,
+            child: CameraPreview(_cameraController!),
+          ),
+        ),
+        if (_isRecordingVideo)
+          Positioned(
+            top: 10,
+            right: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFF453A),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: const Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.videocam_off_outlined, size: 42, color: Colors.white24),
-                  SizedBox(height: 8),
-                  Text("الكاميرا غير مفعلة (يمكنك الاستيراد من الاستوديو)",
-                      style: TextStyle(color: Colors.white38, fontSize: 12)),
+                  Icon(Icons.circle, size: 8, color: Colors.white),
+                  SizedBox(width: 5),
+                  Text(
+                    'REC',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
+                  ),
                 ],
               ),
             ),
-          if (_showGrid && cameraReady)
-            IgnorePointer(
-              child: CustomPaint(painter: _GridPainter()),
-            ),
-          Positioned(
-            top: 12,
-            left: 12,
-            right: 12,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: _isRecording ? Colors.redAccent : Colors.black54,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        _isRecording ? Icons.fiber_manual_record : Icons.hd_outlined,
-                        size: 14,
-                        color: Colors.white,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        _isRecording ? "REC ${_formatDuration(_recordSeconds)}" : "PRO CAM",
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
+          ),
+        Positioned(
+          bottom: 10,
+          left: 10,
+          right: 10,
+          child: Center(
+            child: FilledButton.icon(
+              onPressed: _toggleLiveVideoRecording,
+              style: FilledButton.styleFrom(
+                backgroundColor: _isRecordingVideo
+                    ? const Color(0xFFFF453A)
+                    : const Color(0xFF32D74B),
+                foregroundColor: _isRecordingVideo ? Colors.white : Colors.black,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999),
                 ),
-                Row(
-                  children: [
-                    _buildGlassCircleBtn(
-                      icon: _showGrid ? Icons.grid_on : Icons.grid_off,
-                      onTap: () => setState(() => _showGrid = !_showGrid),
-                    ),
-                    const SizedBox(width: 8),
-                    _buildGlassCircleBtn(
-                      icon: _flashOn ? Icons.flash_on : Icons.flash_off,
-                      onTap: _toggleFlash,
-                    ),
-                  ],
-                ),
-              ],
+              ),
+              icon: Icon(
+                _isRecordingVideo ? Icons.stop_rounded : Icons.fiber_manual_record,
+                size: 18,
+              ),
+              label: Text(
+                _isRecordingVideo ? 'إيقاف' : 'تصوير',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
             ),
           ),
-          Positioned(
-            bottom: 14,
-            left: 16,
-            right: 16,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const SizedBox(width: 44),
-                GestureDetector(
-                  onTap: _isProcessing ? null : _toggleRecordVideo,
-                  child: Container(
-                    width: 68,
-                    height: 68,
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 3),
-                    ),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
-                      decoration: BoxDecoration(
-                        color: Colors.redAccent,
-                        borderRadius: BorderRadius.circular(_isRecording ? 8 : 34),
-                      ),
-                      margin: EdgeInsets.all(_isRecording ? 12 : 0),
-                    ),
-                  ),
-                ),
-                _buildGlassCircleBtn(
-                  icon: Icons.cameraswitch_rounded,
-                  size: 44,
-                  onTap: _switchCamera,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildGlassCircleBtn({required IconData icon, required VoidCallback onTap, double size = 36}) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(size),
-      child: Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          color: Colors.black54,
-          shape: BoxShape.circle,
-          border: Border.all(color: Colors.white12),
         ),
-        child: Icon(icon, size: size * 0.5, color: Colors.white),
-      ),
+      ],
     );
   }
 
-  Widget _buildSelectedVideoCard() {
-    final bool hasVideo = _selectedVideo != null;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF141418),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: hasVideo ? const Color(0xFF10B981).withOpacity(0.4) : Colors.white10),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: hasVideo ? const Color(0xFF10B981).withOpacity(0.15) : Colors.white10,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(
-              hasVideo ? Icons.check_circle_rounded : Icons.video_file_outlined,
-              color: hasVideo ? const Color(0xFF10B981) : Colors.white54,
-              size: 20,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text("المصدر المحدد", style: TextStyle(fontSize: 11, color: Colors.white54)),
-                Text(
-                  _videoSourceLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _buildGalleryPickerBox() {
+    final hasFile = _selectedVideoFile != null;
+    final fileName =
+        hasFile ? _selectedVideoFile!.path.split(Platform.pathSeparator).last : '';
 
-  Widget _buildIphoneStyleCard() {
     return Container(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            const Color(0xFF1E1B4B).withOpacity(0.65),
-            const Color(0xFF141418),
-          ],
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-        ),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFF6366F1).withOpacity(0.35)),
-      ),
-      child: Row(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: const Color(0xFF6366F1).withOpacity(0.2),
-              borderRadius: BorderRadius.circular(12),
+              color: (hasFile ? const Color(0xFF32D74B) : const Color(0xFF2997FF))
+                  .withOpacity(0.14),
+              shape: BoxShape.circle,
             ),
-            child: const Icon(Icons.auto_awesome, color: Color(0xFFA5B4FC), size: 22),
-          ),
-          const SizedBox(width: 12),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  "معالجة ألوان iPhone Pro",
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                ),
-                SizedBox(height: 2),
-                Text(
-                  "تباين HDR، تشبع طبيعي، وحدة تفاصيل (CRF 20)",
-                  style: TextStyle(fontSize: 11, color: Colors.white60),
-                ),
-              ],
+            child: Icon(
+              hasFile ? Icons.check_circle_rounded : Icons.video_call_rounded,
+              size: 28,
+              color: hasFile ? const Color(0xFF32D74B) : const Color(0xFF2997FF),
             ),
           ),
-          Switch.adaptive(
-            value: _enableIphoneLook,
-            activeColor: const Color(0xFF6366F1),
-            onChanged: _isProcessing ? null : (val) => setState(() => _enableIphoneLook = val),
+          const SizedBox(height: 8),
+          Text(
+            hasFile ? fileName : 'اسحب فيديو من الاستوديو',
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 10),
+          FilledButton.tonalIcon(
+            onPressed: _pickVideoFromGallery,
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            icon: const Icon(Icons.folder_open_rounded, size: 17),
+            label: Text(
+              hasFile ? 'تغيير الفيديو' : 'اختيار من الاستوديو',
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildDimensionsSection() {
+  Widget _buildIphoneDimensionsCard(String orientationLabel) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFF141418),
+        color: const Color(0xFF12141A),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: Colors.white.withOpacity(0.08)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
-                "أبعاد الأجهزة الجاهزة",
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-              ),
-              TextButton.icon(
-                onPressed: _showAddPresetDialog,
-                icon: const Icon(Icons.add_circle_outline, size: 17),
-                label: const Text("إضافة جهاز", style: TextStyle(fontSize: 12)),
-                style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFF60A5FA),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+              const Expanded(
+                child: Text(
+                  'أبعاد iPhone (16 • 17 • 18 • 19)',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 66,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _presets.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 10),
-              itemBuilder: (ctx, index) {
-                final item = _presets[index];
-                final isSelected = _selectedPresetIndex == index;
-                return GestureDetector(
-                  onTap: () => _applyPreset(index),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: isSelected ? const Color(0xFF3B82F6).withOpacity(0.18) : const Color(0xFF1C1C22),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: isSelected ? const Color(0xFF3B82F6) : Colors.white10,
-                        width: 1.5,
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Row(
-                          children: [
-                            Text(
-                              item.name,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                                color: isSelected ? Colors.white : Colors.white70,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                              decoration: BoxDecoration(
-                                color: Colors.white10,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(item.tag, style: const TextStyle(fontSize: 9, color: Colors.white60)),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          "${item.width} × ${item.height} px",
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: isSelected ? const Color(0xFF93C5FD) : Colors.white38,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 14),
-            child: Divider(color: Colors.white10, height: 1),
-          ),
-          const Text(
-            "تخصيص حر للأبعاد (تمدد غير مقيد)",
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white70),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _buildProTextField(
-                  controller: _widthController,
-                  label: "العرض (W)",
-                  isNumber: true,
-                  onChanged: (_) => setState(() => _selectedPresetIndex = -1),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2997FF).withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(999),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: IconButton(
-                  onPressed: _swapDimensions,
-                  icon: const Icon(Icons.swap_horiz_rounded, color: Color(0xFF60A5FA)),
-                  tooltip: "عكس الطول والعرض",
-                  style: IconButton.styleFrom(
-                    backgroundColor: const Color(0xFF1C1C22),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                child: Text(
+                  '$orientationLabel • $_targetWidth×$_targetHeight',
+                  style: const TextStyle(
+                    color: Color(0xFF5AC8FA),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-              ),
-              Expanded(
-                child: _buildProTextField(
-                  controller: _heightController,
-                  label: "الارتفاع (H)",
-                  isNumber: true,
-                  onChanged: (_) => setState(() => _selectedPresetIndex = -1),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildProTextField({
-    required TextEditingController controller,
-    required String label,
-    IconData? icon,
-    bool isNumber = false,
-    ValueChanged<String>? onChanged,
-  }) {
-    return TextField(
-      controller: controller,
-      onChanged: onChanged,
-      keyboardType: isNumber ? TextInputType.number : TextInputType.text,
-      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-      decoration: InputDecoration(
-        labelText: label,
-        labelStyle: const TextStyle(fontSize: 12, color: Colors.white54),
-        prefixIcon: icon != null ? Icon(icon, size: 18, color: Colors.white38) : null,
-        filled: true,
-        fillColor: const Color(0xFF1C1C22),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: Color(0xFF3B82F6), width: 1.5),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildProgressCard() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: const Color(0xFF141418),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFF3B82F6).withOpacity(0.45)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                "جاري معالجة وتصدير الفيديو...",
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-              ),
-              Row(
-                children: [
-                  Text(
-                    _progressValue != null ? "$_progressPercent%" : "جاري الحساب...",
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF60A5FA),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  TextButton.icon(
-                    onPressed: () async {
-                      await FFmpegKit.cancel();
-                    },
-                    icon: const Icon(Icons.close_rounded, size: 16, color: Color(0xFFEF4444)),
-                    label: const Text(
-                      "إلغاء",
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFFEF4444),
-                      ),
-                    ),
-                    style: TextButton.styleFrom(
-                      backgroundColor: const Color(0xFFEF4444).withOpacity(0.12),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                  ),
-                ],
               ),
             ],
           ),
           const SizedBox(height: 12),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: LinearProgressIndicator(
-              value: _progressValue,
-              minHeight: 10,
-              backgroundColor: const Color(0xFF1C1C22),
-              valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF3B82F6)),
+          Row(
+            children: [
+              Expanded(
+                child: _OrientationChip(
+                  label: 'عمودي',
+                  subtitle: 'Portrait',
+                  icon: Icons.stay_current_portrait_rounded,
+                  selected: _orientationMode == VideoOrientationMode.portrait,
+                  onTap: () => setState(() {
+                    _orientationMode = VideoOrientationMode.portrait;
+                  }),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _OrientationChip(
+                  label: 'بالعرض',
+                  subtitle: 'Landscape',
+                  icon: Icons.stay_current_landscape_rounded,
+                  selected: _orientationMode == VideoOrientationMode.landscape,
+                  onTap: () => setState(() {
+                    _orientationMode = VideoOrientationMode.landscape;
+                  }),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: _iphonePresets.length,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              crossAxisSpacing: 8,
+              mainAxisSpacing: 8,
+              childAspectRatio: 2.35,
             ),
+            itemBuilder: (context, index) {
+              final preset = _iphonePresets[index];
+              final isSelected = index == _selectedPresetIndex;
+              final w = preset.widthFor(_orientationMode);
+              final h = preset.heightFor(_orientationMode);
+
+              return InkWell(
+                onTap: () => setState(() => _selectedPresetIndex = index),
+                borderRadius: BorderRadius.circular(14),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? const Color(0xFF2997FF).withOpacity(0.18)
+                        : const Color(0xFF181B23),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: isSelected
+                          ? const Color(0xFF2997FF)
+                          : Colors.white.withOpacity(0.07),
+                      width: isSelected ? 1.4 : 1,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              preset.name,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 13.5,
+                                color: isSelected ? Colors.white : Colors.white.withOpacity(0.88),
+                              ),
+                            ),
+                          ),
+                          if (isSelected)
+                            const Icon(
+                              Icons.check_circle_rounded,
+                              size: 16,
+                              color: Color(0xFF2997FF),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$w × $h',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: isSelected ? const Color(0xFF64D2FF) : Colors.white54,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
           ),
         ],
       ),
     );
   }
 
-  Widget _buildStatusBanner() {
-    final color = _isSuccessStatus ? const Color(0xFF10B981) : const Color(0xFFEF4444);
+  Widget _buildOptionsCard() {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.15),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: color.withOpacity(0.4)),
+        color: const Color(0xFF12141A),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withOpacity(0.08)),
       ),
-      child: Row(
+      child: Column(
         children: [
-          Icon(_isSuccessStatus ? Icons.check_circle : Icons.error_outline, color: color, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              _statusBannerText!,
-              style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w600),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+            title: const Text(
+              'تمديد حر للأبعاد المحددة مباشرة',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
             ),
+            subtitle: const Text(
+              'إيقافه يضيف حواف سوداء للحفاظ على نسبة الأبعاد الأصلية',
+              style: TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+            value: _stretchToExactDimensions,
+            onChanged: _isProcessing
+                ? null
+                : (v) => setState(() => _stretchToExactDimensions = v),
+          ),
+          Divider(height: 1, indent: 14, endIndent: 14, color: Colors.white.withOpacity(0.07)),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+            title: const Text(
+              'تلوين iPhone Studio',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            subtitle: const Text(
+              'تحسين التباين والإشباع اللوني للمقطع',
+              style: TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+            value: _enableIphoneLook,
+            onChanged: _isProcessing
+                ? null
+                : (v) => setState(() => _enableIphoneLook = v),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildExportButton() {
+  Widget _buildStatusAndProgressCard() {
     return Container(
-      height: 56,
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF2563EB), Color(0xFF7C3AED)],
-        ),
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF3B82F6).withOpacity(0.35),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
+        color: const Color(0xFF12141A),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withOpacity(0.08)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                _isProcessing
+                    ? Icons.sync_rounded
+                    : (_progressPercent == 100
+                        ? Icons.verified_rounded
+                        : Icons.info_outline_rounded),
+                size: 18,
+                color: _progressPercent == 100
+                    ? const Color(0xFF32D74B)
+                    : const Color(0xFF2997FF),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _statusText,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                ),
+              ),
+            ],
           ),
+          if (_isProcessing || _progressValue != null) ...[
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: _progressValue,
+                minHeight: 8,
+                backgroundColor: Colors.white10,
+                valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF32D74B)),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'تقدم المعالجة',
+                  style: TextStyle(fontSize: 11.5, color: Colors.white54),
+                ),
+                Text(
+                  '$_progressPercent%',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF32D74B),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
-      child: ElevatedButton(
-        onPressed: _isProcessing ? null : _processVideo,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.transparent,
+    );
+  }
+
+  Widget _buildPrimaryActionButton(String orientationLabel) {
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        gradient: _isProcessing
+            ? null
+            : const LinearGradient(
+                colors: [Color(0xFF2997FF), Color(0xFF0A66C2)],
+              ),
+        boxShadow: _isProcessing
+            ? []
+            : [
+                BoxShadow(
+                  color: const Color(0xFF2997FF).withOpacity(0.28),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+      ),
+      child: FilledButton.icon(
+        onPressed: _isProcessing ? null : _processAndSaveVideo,
+        style: FilledButton.styleFrom(
+          backgroundColor: _isProcessing ? Colors.white12 : Colors.transparent,
           shadowColor: Colors.transparent,
+          padding: const EdgeInsets.symmetric(vertical: 15),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         ),
-        child: _isProcessing
-            ? const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
-                  ),
-                  SizedBox(width: 12),
-                  Text("جاري معالجة وتصدير الفيديو...", style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
-                ],
+        icon: _isProcessing
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
               )
-            : const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.ios_share_rounded, color: Colors.white),
-                  SizedBox(width: 10),
-                  Text(
-                    "تصدير وحفظ في الاستوديو",
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
-                  ),
-                ],
-              ),
+            : const Icon(Icons.auto_fix_high_rounded, size: 20),
+        label: Text(
+          _isProcessing
+              ? 'جارٍ المعالجة والحفظ...'
+              : 'معالجة وحفظ • ${_currentPreset.name} ($orientationLabel)',
+          style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+        ),
       ),
     );
   }
 }
 
-class _GridPainter extends CustomPainter {
+class _ModeTabButton extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ModeTabButton({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
   @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.white.withOpacity(0.22)
-      ..strokeWidth = 0.8;
-
-    final thirdW = size.width / 3;
-    final thirdH = size.height / 3;
-
-    canvas.drawLine(Offset(thirdW, 0), Offset(thirdW, size.height), paint);
-    canvas.drawLine(Offset(thirdW * 2, 0), Offset(thirdW * 2, size.height), paint);
-    canvas.drawLine(Offset(0, thirdH), Offset(size.width, thirdH), paint);
-    canvas.drawLine(Offset(0, thirdH * 2), Offset(size.width, thirdH * 2), paint);
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFF2997FF) : Colors.transparent,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 18, color: selected ? Colors.white : Colors.white60),
+            const SizedBox(width: 7),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13.5,
+                color: selected ? Colors.white : Colors.white70,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
+}
+
+class _OrientationChip extends StatelessWidget {
+  final String label;
+  final String subtitle;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _OrientationChip({
+    required this.label,
+    required this.subtitle,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+        decoration: BoxDecoration(
+          color: selected
+              ? const Color(0xFF2997FF).withOpacity(0.18)
+              : const Color(0xFF181B23),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected
+                ? const Color(0xFF2997FF)
+                : Colors.white.withOpacity(0.07),
+            width: selected ? 1.4 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              icon,
+              size: 20,
+              color: selected ? const Color(0xFF5AC8FA) : Colors.white60,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? Colors.white : Colors.white.withOpacity(0.85),
+                    ),
+                  ),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(fontSize: 10.5, color: Colors.white54),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoPill extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final Color accent;
+
+  const _InfoPill({
+    required this.icon,
+    required this.text,
+    required this.accent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: accent.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: accent.withOpacity(0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: accent),
+          const SizedBox(width: 5),
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: accent,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
